@@ -3,12 +3,94 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Fotogalerij offline</title>
+    <meta name="theme-color" content="#f8f7f4" />
+    <title>Fotoalbums · Momenten</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      body {
+        background: #f8f7f4;
+      }
+
+      [data-gallery-item] {
+        transform-origin: center;
+        -webkit-tap-highlight-color: transparent;
+      }
+    </style>
   </head>
-  <body>
-    <main>
-      <h1>Fotogalerij offline</h1>
-      <p>Er worden momenteel geen foto’s gepubliceerd.</p>
+  <body class="min-h-screen text-stone-800 antialiased">
+    <main class="mx-auto max-w-7xl px-5 py-10 sm:px-8 sm:py-14">
+      <header class="mb-8 sm:mb-10">
+        <p class="mb-2 text-xs font-medium uppercase tracking-[0.24em] text-stone-500">Fotoalbum</p>
+        <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">Momenten</h1>
+        <p id="status" class="mt-3 text-sm text-stone-500" role="status">Foto’s laden…</p>
+      </header>
+
+      <section id="gallery" class="columns-1 gap-4 space-y-4 sm:columns-2 lg:columns-3" aria-label="Fotogalerij"></section>
     </main>
+
+    <script>
+      const gallery = document.querySelector("#gallery");
+      const status = document.querySelector("#status");
+
+      function imageKitDeliveryUrl(url) {
+        return `${url}${url.includes("?") ? "&" : "?"}tr=w-800,q-85`;
+      }
+
+      function setZoomed(item, zoomed) {
+        item.classList.toggle("scale-125", zoomed);
+        item.classList.toggle("z-50", zoomed);
+        const photoNumber = item.querySelector("img").alt.slice(5);
+        item.setAttribute("aria-label", `Foto ${photoNumber}; klik om ${zoomed ? "uit" : "in"} te zoomen`);
+      }
+
+      function addPhoto(url, index) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.galleryItem = "";
+        button.className =
+          "relative mb-4 block w-full break-inside-avoid overflow-visible rounded-sm bg-white p-2 text-left shadow-sm ring-1 ring-black/5 transition-transform duration-300 ease-out hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500";
+        button.setAttribute("aria-label", `Foto ${index + 1}; klik om in te zoomen`);
+
+        const image = document.createElement("img");
+        image.src = imageKitDeliveryUrl(url);
+        image.alt = `Foto ${index + 1}`;
+        image.loading = "lazy";
+        image.decoding = "async";
+        image.className = "block h-auto w-full";
+
+        button.append(image);
+        gallery.append(button);
+      }
+
+      gallery.addEventListener("click", (event) => {
+        const clickedItem = event.target.closest("[data-gallery-item]");
+        if (!clickedItem) return;
+
+        const shouldZoom = !clickedItem.classList.contains("scale-125");
+        gallery.querySelectorAll("[data-gallery-item]").forEach((item) => setZoomed(item, false));
+        if (shouldZoom) setZoomed(clickedItem, true);
+      });
+
+      document.addEventListener("click", (event) => {
+        if (event.target instanceof Element && !event.target.closest("[data-gallery-item]")) {
+          gallery.querySelectorAll("[data-gallery-item]").forEach((item) => setZoomed(item, false));
+        }
+      });
+
+      fetch("photos.json")
+        .then((response) => {
+          if (!response.ok) throw new Error(`Laden mislukt (${response.status})`);
+          return response.json();
+        })
+        .then((photos) => {
+          if (!Array.isArray(photos)) throw new Error("photos.json moet een lijst met URL’s bevatten.");
+          const photoUrls = photos.filter((url) => typeof url === "string");
+          photoUrls.forEach(addPhoto);
+          status.textContent = photoUrls.length ? `${photoUrls.length} foto${photoUrls.length === 1 ? "" : "’s"}` : "Nog geen foto’s beschikbaar.";
+        })
+        .catch((error) => {
+          status.textContent = `De fotolijst kon niet worden geladen: ${error.message}`;
+        });
+    </script>
   </body>
 </html>
