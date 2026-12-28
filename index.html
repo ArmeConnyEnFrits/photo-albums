@@ -4,11 +4,18 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#f8f7f4" />
-    <title>Fotoalbums · Momenten</title>
+    <title>Fotoalbums</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Sour+Gummy:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
       body {
         background: #f8f7f4;
+      }
+
+      .section-title {
+        font-family: "Sour Gummy", sans-serif;
       }
 
       [data-gallery-item] {
@@ -19,29 +26,48 @@
       [data-gallery-item].dragging {
         opacity: 0.4;
       }
+
+      [data-gallery-item][data-drop-position="before"]::before,
+      [data-gallery-item][data-drop-position="after"]::after {
+        position: absolute;
+        z-index: 20;
+        left: 0;
+        width: 100%;
+        height: 4px;
+        border-radius: 9999px;
+        background: #b45309;
+        content: "";
+        pointer-events: none;
+      }
+
+      [data-gallery-item][data-drop-position="before"]::before {
+        top: -4px;
+      }
+
+      [data-gallery-item][data-drop-position="after"]::after {
+        bottom: -4px;
+      }
     </style>
   </head>
   <body class="min-h-screen text-stone-800 antialiased">
-    <main class="mx-auto max-w-7xl px-5 py-10 sm:px-8 sm:py-14">
-      <header class="mb-8 flex flex-col gap-5 sm:mb-10 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p class="mb-2 text-xs font-medium uppercase tracking-[0.24em] text-stone-500">Fotoalbum</p>
-          <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">Momenten</h1>
-        </div>
-      </header>
-
+    <main class="mx-auto w-full max-w-[1920px] px-4 py-8 sm:px-5 sm:py-12 lg:px-6 lg:py-14">
       <section id="editor-panel" hidden class="mb-8 rounded-lg bg-white/70 p-4 ring-1 ring-stone-900/10 sm:p-5">
         <p class="text-sm font-semibold">Beheerstand</p>
         <p class="mt-1 text-sm text-stone-600">
-          Aanpassingen worden lokaal bewaard. Download daarna sections.json en commit dat bestand om ze te publiceren.
+          Aanpassingen worden lokaal bewaard. Voeg een titel tussen foto’s in en download daarna sections.json om de wijzigingen te publiceren.
         </p>
         <div class="mt-4 flex flex-wrap items-center gap-2">
           <span id="editor-stats" class="mr-auto text-sm text-stone-600" role="status"></span>
+          <span id="selection-stats" class="text-sm text-stone-600" role="status"></span>
+          <button
+            id="clear-selection"
+            type="button"
+            class="rounded-md border border-stone-300 px-3 py-2 text-sm hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled>
+            Selectie wissen
+          </button>
           <button id="toggle-order" type="button" class="rounded-md border border-stone-300 px-3 py-2 text-sm hover:bg-stone-100">
             Volgorde aanpassen: uit
-          </button>
-          <button id="add-section" type="button" class="rounded-md border border-stone-300 px-3 py-2 text-sm hover:bg-stone-100">
-            Reeks toevoegen
           </button>
           <button id="download-json" type="button" class="rounded-md bg-stone-800 px-3 py-2 text-sm font-medium text-white hover:bg-stone-700">
             Download sections.json
@@ -56,12 +82,17 @@
       const gallery = document.querySelector("#gallery");
       const editorPanel = document.querySelector("#editor-panel");
       const editorStats = document.querySelector("#editor-stats");
+      const selectionStats = document.querySelector("#selection-stats");
+      const clearSelectionButton = document.querySelector("#clear-selection");
       const editorMode = new URLSearchParams(location.search).get("beheer") === "1";
       const editorStorageKey = "photo-albums-editor-v1";
       const imageExtensions = /\.(avif|gif|jpe?g|png|webp)$/i;
       const videoExtensions = /\.(m4v|mov|mp4|ogv|webm)$/i;
       let sections = [];
       let reorderEnabled = false;
+      const selectedMedia = new Set();
+      let autoScrollVelocity = 0;
+      let autoScrollFrame = 0;
 
       editorPanel.hidden = !editorMode;
 
@@ -139,6 +170,19 @@
         editorStats.textContent = `${items.length - videos} foto’s · ${videos} video’s · ${sections.length} reeksen`;
       }
 
+      function updateSelectionUI() {
+        if (!editorMode) return;
+        selectionStats.textContent = selectedMedia.size ? `${selectedMedia.size} geselecteerd` : "Selecteer media";
+        clearSelectionButton.disabled = selectedMedia.size === 0;
+        gallery.querySelectorAll("[data-gallery-item]").forEach((card) => {
+          const selected = selectedMedia.has(card.dataset.mediaUrl);
+          const checkbox = card.querySelector("[data-select-media]");
+          if (checkbox) checkbox.checked = selected;
+          card.classList.toggle("ring-2", selected);
+          card.classList.toggle("ring-amber-500", selected);
+        });
+      }
+
       function setZoomed(item, zoomed) {
         item.classList.toggle("scale-150", zoomed);
         item.classList.toggle("z-50", zoomed);
@@ -149,36 +193,144 @@
         }
       }
 
-      function moveItem(draggedUrl, targetSection, targetUrl) {
-        const sourceSection = sections.find((section) => section.items.includes(draggedUrl));
-        if (!sourceSection || (draggedUrl === targetUrl && sourceSection === targetSection)) return;
+      function moveItems(draggedUrls, targetSection, targetUrl, insertAfter = false) {
+        const moving = new Set(draggedUrls.filter((url) => selectedMedia.has(url)));
+        const orderedItems = sections.flatMap((section) => section.items).filter((url) => moving.has(url));
+        if (!orderedItems.length || (targetUrl && moving.has(targetUrl))) return;
 
-        sourceSection.items.splice(sourceSection.items.indexOf(draggedUrl), 1);
+        sections.forEach((section) => {
+          section.items = section.items.filter((url) => !moving.has(url));
+        });
         const targetIndex = targetUrl ? targetSection.items.indexOf(targetUrl) : targetSection.items.length;
-        targetSection.items.splice(targetIndex < 0 ? targetSection.items.length : targetIndex, 0, draggedUrl);
+        const insertIndex = targetIndex < 0 ? targetSection.items.length : targetIndex + Number(insertAfter);
+        targetSection.items.splice(insertIndex, 0, ...orderedItems);
+        selectedMedia.clear();
         saveEditorState();
         renderGallery();
       }
 
-      function addMediaCard(url, index, section) {
+      function scrollWhileDragging() {
+        if (!autoScrollVelocity) {
+          autoScrollFrame = 0;
+          return;
+        }
+        window.scrollBy(0, autoScrollVelocity);
+        autoScrollFrame = requestAnimationFrame(scrollWhileDragging);
+      }
+
+      function updateAutoScroll(event) {
+        if (!editorMode || !reorderEnabled || !Array.from(event.dataTransfer?.types || []).includes("application/x-photo-albums-media")) return;
+
+        const edgeSize = Math.min(120, window.innerHeight * 0.18);
+        if (event.clientY < edgeSize) {
+          autoScrollVelocity = -Math.ceil(2 + ((edgeSize - event.clientY) / edgeSize) * 13);
+        } else if (event.clientY > window.innerHeight - edgeSize) {
+          autoScrollVelocity = Math.ceil(2 + ((event.clientY - (window.innerHeight - edgeSize)) / edgeSize) * 13);
+        } else {
+          autoScrollVelocity = 0;
+        }
+
+        if (autoScrollVelocity && !autoScrollFrame) autoScrollFrame = requestAnimationFrame(scrollWhileDragging);
+      }
+
+      function stopAutoScroll() {
+        autoScrollVelocity = 0;
+      }
+
+      function insertSectionAfter(section, itemIndex) {
+        if (itemIndex >= section.items.length - 1) return;
+
+        const sectionIndex = sections.indexOf(section);
+        const newSection = { title: "", items: section.items.splice(itemIndex + 1) };
+        sections.splice(sectionIndex + 1, 0, newSection);
+        saveEditorState();
+        renderGallery(sectionIndex + 1);
+      }
+
+      function removeSection(section, sectionIndex) {
+        if (sectionIndex > 0) {
+          sections[sectionIndex - 1].items.push(...section.items);
+          sections.splice(sectionIndex, 1);
+        } else {
+          section.title = "";
+        }
+
+        saveEditorState();
+        renderGallery(Math.max(0, sectionIndex - 1));
+      }
+
+      function updateMasonryRows(masonry) {
+        const cards = masonry.querySelectorAll("[data-gallery-item]");
+        const styles = getComputedStyle(masonry);
+        const columns = styles.gridTemplateColumns.split(" ").length;
+        const columnGap = Number.parseFloat(styles.columnGap) || 0;
+        const rowGap = Number.parseFloat(styles.rowGap) || 0;
+        const rowHeight = 8;
+        const cardWidth = (masonry.clientWidth - columnGap * (columns - 1)) / columns;
+
+        cards.forEach((card) => {
+          const media = card.querySelector("img, video");
+          const mediaWidth = media instanceof HTMLImageElement ? media.naturalWidth : media?.videoWidth;
+          const mediaHeight = media instanceof HTMLImageElement ? media.naturalHeight : media?.videoHeight;
+          const padding = getComputedStyle(card);
+          const verticalPadding = Number.parseFloat(padding.paddingTop) + Number.parseFloat(padding.paddingBottom);
+          const contentWidth = Math.max(1, cardWidth - Number.parseFloat(padding.paddingLeft) - Number.parseFloat(padding.paddingRight));
+          const contentHeight = mediaWidth && mediaHeight ? (contentWidth * mediaHeight) / mediaWidth : contentWidth;
+          const rowSpan = Math.ceil((contentHeight + verticalPadding + rowGap) / (rowHeight + rowGap));
+
+          card.style.gridRowEnd = `span ${Math.max(1, rowSpan)}`;
+        });
+      }
+
+      function addMediaCard(url, index, masonry, section) {
         const card = document.createElement("article");
         card.dataset.galleryItem = "";
         card.dataset.mediaUrl = url;
         card.draggable = editorMode && reorderEnabled;
-        card.className =
-          "relative mb-4 inline-block w-full break-inside-avoid overflow-visible rounded-sm bg-[#f8f7f4] p-2 transition-transform duration-300 ease-out";
+        card.className = "group relative block w-full overflow-visible rounded-sm bg-[#f8f7f4] p-1 transition-transform duration-300 ease-out";
         if (editorMode && reorderEnabled) card.classList.add("cursor-grab", "active:cursor-grabbing");
 
         card.addEventListener("dragstart", (event) => {
-          if (!editorMode || !reorderEnabled || (event.target instanceof Element && event.target.closest("video"))) {
+          if (!editorMode || !reorderEnabled || (event.target instanceof Element && event.target.closest("video, [data-insert-section]"))) {
             event.preventDefault();
             return;
           }
-          event.dataTransfer.setData("text/plain", url);
+          if (!selectedMedia.has(url)) {
+            selectedMedia.clear();
+            selectedMedia.add(url);
+            updateSelectionUI();
+          }
+          const dragData = JSON.stringify([...selectedMedia]);
+          event.dataTransfer.setData("application/x-photo-albums-media", dragData);
+          event.dataTransfer.setData("text/plain", dragData);
           event.dataTransfer.effectAllowed = "move";
-          card.classList.add("dragging");
+          gallery.querySelectorAll("[data-gallery-item]").forEach((item) => {
+            if (selectedMedia.has(item.dataset.mediaUrl)) item.classList.add("dragging");
+          });
         });
-        card.addEventListener("dragend", () => card.classList.remove("dragging"));
+        card.addEventListener("dragend", () => {
+          gallery.querySelectorAll("[data-gallery-item].dragging").forEach((item) => item.classList.remove("dragging"));
+          gallery.querySelectorAll("[data-drop-position]").forEach((item) => delete item.dataset.dropPosition);
+          stopAutoScroll();
+        });
+
+        if (editorMode) {
+          const selectionLabel = document.createElement("label");
+          selectionLabel.className = "absolute left-3 top-3 z-10 rounded-md bg-white/90 p-1.5 shadow-sm";
+          const selectionCheckbox = document.createElement("input");
+          selectionCheckbox.type = "checkbox";
+          selectionCheckbox.dataset.selectMedia = "";
+          selectionCheckbox.checked = selectedMedia.has(url);
+          selectionCheckbox.className = "h-4 w-4 cursor-pointer accent-amber-700";
+          selectionCheckbox.setAttribute("aria-label", `Selecteer media ${index + 1}`);
+          selectionCheckbox.addEventListener("change", () => {
+            if (selectionCheckbox.checked) selectedMedia.add(url);
+            else selectedMedia.delete(url);
+            updateSelectionUI();
+          });
+          selectionLabel.append(selectionCheckbox);
+          card.append(selectionLabel);
+        }
 
         if (mediaType(url) === "video") {
           const video = document.createElement("video");
@@ -188,6 +340,7 @@
           video.playsInline = true;
           video.className = "block h-auto w-full";
           video.setAttribute("aria-label", `Video ${index + 1}`);
+          video.addEventListener("loadedmetadata", () => updateMasonryRows(masonry));
           card.append(video);
         } else {
           const zoomButton = document.createElement("button");
@@ -203,15 +356,28 @@
           image.decoding = "async";
           image.draggable = false;
           image.className = "block h-auto w-full";
+          image.addEventListener("load", () => updateMasonryRows(masonry));
 
           zoomButton.append(image);
           card.append(zoomButton);
         }
 
-        section.append(card);
+        if (editorMode && index < section.items.length - 1) {
+          const insertButton = document.createElement("button");
+          insertButton.type = "button";
+          insertButton.dataset.insertSection = "";
+          insertButton.className =
+            "absolute right-3 top-3 z-10 rounded-full bg-stone-900/80 px-3 py-1.5 text-xs font-medium text-white shadow-sm backdrop-blur hover:bg-stone-900";
+          insertButton.textContent = "+ Reeks hierna";
+          insertButton.setAttribute("aria-label", `Voeg een reeks in na foto ${index + 1}`);
+          insertButton.addEventListener("click", () => insertSectionAfter(section, index));
+          card.append(insertButton);
+        }
+
+        masonry.append(card);
       }
 
-      function renderGallery() {
+      function renderGallery(focusSectionIndex = null) {
         gallery.replaceChildren();
         sections.forEach((section, sectionIndex) => {
           if (!editorMode && section.items.length === 0) return;
@@ -220,43 +386,67 @@
 
           if (editorMode) {
             const titleRow = document.createElement("div");
-            titleRow.className = "mb-4";
+            titleRow.className = "mb-4 flex items-center gap-3";
             const titleInput = document.createElement("input");
             titleInput.type = "text";
             titleInput.value = section.title;
             titleInput.placeholder = `Titel van reeks ${sectionIndex + 1}`;
             titleInput.setAttribute("aria-label", `Titel van reeks ${sectionIndex + 1}`);
+            titleInput.dataset.sectionTitle = sectionIndex;
             titleInput.className =
-              "w-full rounded-md border border-stone-300 bg-white/80 px-3 py-2 text-xl font-semibold tracking-tight focus:border-stone-500 focus:outline-none";
+              "section-title min-w-0 flex-1 border-0 border-b border-stone-300 bg-transparent px-0 py-2 text-3xl font-normal tracking-tight focus:border-stone-600 focus:outline-none sm:text-4xl";
             titleInput.addEventListener("input", () => {
               section.title = titleInput.value;
               saveEditorState();
             });
-            titleRow.append(titleInput);
+            const removeSectionButton = document.createElement("button");
+            removeSectionButton.type = "button";
+            removeSectionButton.className = "shrink-0 rounded-md px-2 py-1.5 text-sm text-stone-500 hover:bg-stone-200 hover:text-stone-800";
+            removeSectionButton.textContent = "Reeks verwijderen";
+            removeSectionButton.setAttribute("aria-label", `Verwijder reeks ${sectionIndex + 1}`);
+            removeSectionButton.title =
+              sectionIndex === 0 ? "Verwijdert de titel van de eerste reeks" : "Verwijdert deze titel en voegt de foto’s samen met de vorige reeks";
+            removeSectionButton.addEventListener("click", () => removeSection(section, sectionIndex));
+            titleRow.append(titleInput, removeSectionButton);
             group.append(titleRow);
           } else if (section.title.trim()) {
             const heading = document.createElement("h2");
-            heading.className = "mb-4 w-full text-2xl font-semibold tracking-tight";
+            heading.className = "section-title mb-3 w-full text-3xl font-normal tracking-tight sm:text-4xl";
             heading.textContent = section.title;
             group.append(heading);
           }
 
           const masonry = document.createElement("div");
-          masonry.className = "columns-1 gap-4 sm:columns-2 lg:columns-3";
+          masonry.dataset.masonryGrid = "";
+          masonry.className = "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
+          masonry.style.gridAutoRows = "8px";
           if (editorMode)
             masonry.classList.add("min-h-16", "rounded-md", "outline", "outline-1", "outline-dashed", "outline-stone-300", "outline-offset-4");
           masonry.addEventListener("dragover", (event) => {
-            if (editorMode && reorderEnabled) event.preventDefault();
+            if (!editorMode || !reorderEnabled) return;
+            event.preventDefault();
+            gallery.querySelectorAll("[data-drop-position]").forEach((item) => delete item.dataset.dropPosition);
+            const targetCard = event.target instanceof Element ? event.target.closest("[data-media-url]") : null;
+            if (!targetCard || selectedMedia.has(targetCard.dataset.mediaUrl)) return;
+            const bounds = targetCard.getBoundingClientRect();
+            targetCard.dataset.dropPosition = event.clientY >= bounds.top + bounds.height / 2 ? "after" : "before";
           });
           masonry.addEventListener("drop", (event) => {
             if (!editorMode || !reorderEnabled) return;
             event.preventDefault();
-            const draggedUrl = event.dataTransfer.getData("text/plain");
+            let draggedUrls;
+            try {
+              draggedUrls = JSON.parse(event.dataTransfer.getData("application/x-photo-albums-media") || event.dataTransfer.getData("text/plain"));
+            } catch {
+              draggedUrls = [];
+            }
             const targetCard = event.target instanceof Element ? event.target.closest("[data-media-url]") : null;
-            moveItem(draggedUrl, section, targetCard?.dataset.mediaUrl || null);
+            const insertAfter = targetCard?.dataset.dropPosition === "after";
+            moveItems(draggedUrls, section, targetCard?.dataset.mediaUrl || null, insertAfter);
+            gallery.querySelectorAll("[data-drop-position]").forEach((item) => delete item.dataset.dropPosition);
           });
 
-          section.items.forEach((url, index) => addMediaCard(url, index, masonry));
+          section.items.forEach((url, index) => addMediaCard(url, index, masonry, section));
           if (editorMode && section.items.length === 0) {
             const dropHint = document.createElement("p");
             dropHint.className = "py-4 text-center text-sm text-stone-500";
@@ -265,18 +455,30 @@
           }
           group.append(masonry);
           gallery.append(group);
+          updateMasonryRows(masonry);
         });
+
+        updateSelectionUI();
+        if (focusSectionIndex !== null) {
+          gallery.querySelector(`[data-section-title="${focusSectionIndex}"]`)?.focus();
+        }
       }
+
+      window.addEventListener("resize", () => {
+        gallery.querySelectorAll("[data-masonry-grid]").forEach(updateMasonryRows);
+      });
+      window.addEventListener("dragover", updateAutoScroll);
+      window.addEventListener("drop", stopAutoScroll);
+      window.addEventListener("dragend", stopAutoScroll);
+
+      clearSelectionButton.addEventListener("click", () => {
+        selectedMedia.clear();
+        updateSelectionUI();
+      });
 
       document.querySelector("#toggle-order").addEventListener("click", (event) => {
         reorderEnabled = !reorderEnabled;
         event.currentTarget.textContent = `Volgorde aanpassen: ${reorderEnabled ? "aan" : "uit"}`;
-        renderGallery();
-      });
-
-      document.querySelector("#add-section").addEventListener("click", () => {
-        sections.push({ title: "", items: [] });
-        saveEditorState();
         renderGallery();
       });
 
