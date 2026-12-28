@@ -27,33 +27,43 @@
         <div>
           <p class="mb-2 text-xs font-medium uppercase tracking-[0.24em] text-stone-500">Fotoalbum</p>
           <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">Momenten</h1>
-          <p id="status" class="mt-3 text-sm text-stone-500" role="status">Foto’s laden…</p>
-          <p class="mt-1 text-sm text-stone-500">Sleep foto’s of video’s om de volgorde aan te passen. Klik op een foto om in te zoomen.</p>
         </div>
-        <button
-          id="download-order"
-          type="button"
-          hidden
-          class="rounded-md bg-stone-800 px-4 py-2 text-sm font-medium text-white transition hover:bg-stone-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500">
-          Download volgorde als JSON
-        </button>
       </header>
 
-      <section id="gallery" class="grid grid-flow-row grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="Fotogalerij"></section>
+      <section id="editor-panel" hidden class="mb-8 rounded-lg bg-white/70 p-4 ring-1 ring-stone-900/10 sm:p-5">
+        <p class="text-sm font-semibold">Beheerstand</p>
+        <p class="mt-1 text-sm text-stone-600">
+          Aanpassingen worden lokaal bewaard. Download daarna sections.json en commit dat bestand om ze te publiceren.
+        </p>
+        <div class="mt-4 flex flex-wrap items-center gap-2">
+          <span id="editor-stats" class="mr-auto text-sm text-stone-600" role="status"></span>
+          <button id="toggle-order" type="button" class="rounded-md border border-stone-300 px-3 py-2 text-sm hover:bg-stone-100">
+            Volgorde aanpassen: uit
+          </button>
+          <button id="add-section" type="button" class="rounded-md border border-stone-300 px-3 py-2 text-sm hover:bg-stone-100">
+            Reeks toevoegen
+          </button>
+          <button id="download-json" type="button" class="rounded-md bg-stone-800 px-3 py-2 text-sm font-medium text-white hover:bg-stone-700">
+            Download sections.json
+          </button>
+        </div>
+      </section>
+
+      <div id="gallery" aria-label="Fotogalerij"></div>
     </main>
 
     <script>
       const gallery = document.querySelector("#gallery");
-      const status = document.querySelector("#status");
-      const downloadButton = document.querySelector("#download-order");
-      const orderStorageKey = "photo-albums-order-v3";
+      const editorPanel = document.querySelector("#editor-panel");
+      const editorStats = document.querySelector("#editor-stats");
+      const editorMode = new URLSearchParams(location.search).get("beheer") === "1";
+      const editorStorageKey = "photo-albums-editor-v1";
       const imageExtensions = /\.(avif|gif|jpe?g|png|webp)$/i;
       const videoExtensions = /\.(m4v|mov|mp4|ogv|webm)$/i;
-      let photoUrls = [];
+      let sections = [];
+      let reorderEnabled = false;
 
-      function imageKitDeliveryUrl(url) {
-        return `${url}${url.includes("?") ? "&" : "?"}tr=w-800,q-85`;
-      }
+      editorPanel.hidden = !editorMode;
 
       function mediaType(url) {
         try {
@@ -78,25 +88,55 @@
         }
       }
 
-      function restoreOrder(urls) {
-        try {
-          const saved = JSON.parse(localStorage.getItem(orderStorageKey) || "[]");
-          if (!Array.isArray(saved)) return urls;
-          const available = new Set(urls);
-          const restored = saved.filter((url) => available.has(url));
-          const restoredSet = new Set(restored);
-          return [...restored, ...urls.filter((url) => !restoredSet.has(url))];
-        } catch {
-          return urls;
-        }
+      function normalizeSections(data) {
+        const source = data?.sections;
+        if (!Array.isArray(source)) throw new Error("sections.json heeft geen geldige sectiestructuur.");
+
+        return source
+          .filter((section) => section && Array.isArray(section.items))
+          .map((section) => ({
+            title: typeof section.title === "string" ? section.title : "",
+            items: section.items.filter((url) => typeof url === "string" && mediaType(url)),
+          }));
       }
 
-      function saveOrder() {
-        try {
-          localStorage.setItem(orderStorageKey, JSON.stringify(photoUrls));
-        } catch {
-          status.textContent = "De volgorde is aangepast, maar kon niet in deze browser worden bewaard.";
+      function mergeAvailableMedia(available) {
+        const known = new Set();
+        for (const section of sections) {
+          section.items = section.items.filter((url) => {
+            if (!available.includes(url) || known.has(url)) return false;
+            known.add(url);
+            return true;
+          });
         }
+
+        const missing = available.filter((url) => !known.has(url));
+        if (missing.length) {
+          let defaultSection = sections.find((section) => !section.title.trim());
+          if (!defaultSection) {
+            defaultSection = { title: "", items: [] };
+            sections.push(defaultSection);
+          }
+          defaultSection.items.push(...missing);
+        }
+        if (sections.length === 0) sections.push({ title: "", items: available });
+      }
+
+      function saveEditorState() {
+        if (!editorMode) return;
+        try {
+          localStorage.setItem(editorStorageKey, JSON.stringify({ sections }));
+        } catch {
+          editorStats.textContent = "Opslaan in deze browser is niet gelukt; download photos.json om niets te verliezen.";
+        }
+        updateEditorStats();
+      }
+
+      function updateEditorStats() {
+        if (!editorMode) return;
+        const items = sections.flatMap((section) => section.items);
+        const videos = items.filter((url) => mediaType(url) === "video").length;
+        editorStats.textContent = `${items.length - videos} foto’s · ${videos} video’s · ${sections.length} reeksen`;
       }
 
       function setZoomed(item, zoomed) {
@@ -109,16 +149,28 @@
         }
       }
 
-      function addMedia(url, index) {
+      function moveItem(draggedUrl, targetSection, targetUrl) {
+        const sourceSection = sections.find((section) => section.items.includes(draggedUrl));
+        if (!sourceSection || (draggedUrl === targetUrl && sourceSection === targetSection)) return;
+
+        sourceSection.items.splice(sourceSection.items.indexOf(draggedUrl), 1);
+        const targetIndex = targetUrl ? targetSection.items.indexOf(targetUrl) : targetSection.items.length;
+        targetSection.items.splice(targetIndex < 0 ? targetSection.items.length : targetIndex, 0, draggedUrl);
+        saveEditorState();
+        renderGallery();
+      }
+
+      function addMediaCard(url, index, section) {
         const card = document.createElement("article");
         card.dataset.galleryItem = "";
-        card.dataset.photoUrl = url;
-        card.draggable = true;
+        card.dataset.mediaUrl = url;
+        card.draggable = editorMode && reorderEnabled;
         card.className =
-          "relative block w-full overflow-visible rounded-sm bg-[#f8f7f4] p-2 cursor-grab active:cursor-grabbing transition-transform duration-300 ease-out";
+          "relative mb-4 inline-block w-full break-inside-avoid overflow-visible rounded-sm bg-[#f8f7f4] p-2 transition-transform duration-300 ease-out";
+        if (editorMode && reorderEnabled) card.classList.add("cursor-grab", "active:cursor-grabbing");
 
         card.addEventListener("dragstart", (event) => {
-          if (event.target instanceof Element && event.target.closest("video")) {
+          if (!editorMode || !reorderEnabled || (event.target instanceof Element && event.target.closest("video"))) {
             event.preventDefault();
             return;
           }
@@ -127,23 +179,6 @@
           card.classList.add("dragging");
         });
         card.addEventListener("dragend", () => card.classList.remove("dragging"));
-        card.addEventListener("dragover", (event) => {
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "move";
-        });
-        card.addEventListener("drop", (event) => {
-          event.preventDefault();
-          const draggedUrl = event.dataTransfer.getData("text/plain");
-          const from = photoUrls.indexOf(draggedUrl);
-          if (from < 0 || draggedUrl === url) return;
-
-          photoUrls.splice(from, 1);
-          photoUrls.splice(photoUrls.indexOf(url), 0, draggedUrl);
-          saveOrder();
-          renderGallery();
-          const videos = photoUrls.filter((item) => mediaType(item) === "video").length;
-          status.textContent = `${photoUrls.length - videos} foto’s · ${videos} video’s · volgorde aangepast`;
-        });
 
         if (mediaType(url) === "video") {
           const video = document.createElement("video");
@@ -162,7 +197,7 @@
           zoomButton.setAttribute("aria-label", `Foto ${index + 1}; klik om in te zoomen`);
 
           const image = document.createElement("img");
-          image.src = imageKitDeliveryUrl(url);
+          image.src = `${url}${url.includes("?") ? "&" : "?"}tr=w-800,q-85`;
           image.alt = `Foto ${index + 1}`;
           image.loading = "lazy";
           image.decoding = "async";
@@ -173,35 +208,96 @@
           card.append(zoomButton);
         }
 
-        gallery.append(card);
+        section.append(card);
       }
+
+      function renderGallery() {
+        gallery.replaceChildren();
+        sections.forEach((section, sectionIndex) => {
+          if (!editorMode && section.items.length === 0) return;
+          const group = document.createElement("section");
+          group.className = "mb-10";
+
+          if (editorMode) {
+            const titleRow = document.createElement("div");
+            titleRow.className = "mb-4";
+            const titleInput = document.createElement("input");
+            titleInput.type = "text";
+            titleInput.value = section.title;
+            titleInput.placeholder = `Titel van reeks ${sectionIndex + 1}`;
+            titleInput.setAttribute("aria-label", `Titel van reeks ${sectionIndex + 1}`);
+            titleInput.className =
+              "w-full rounded-md border border-stone-300 bg-white/80 px-3 py-2 text-xl font-semibold tracking-tight focus:border-stone-500 focus:outline-none";
+            titleInput.addEventListener("input", () => {
+              section.title = titleInput.value;
+              saveEditorState();
+            });
+            titleRow.append(titleInput);
+            group.append(titleRow);
+          } else if (section.title.trim()) {
+            const heading = document.createElement("h2");
+            heading.className = "mb-4 w-full text-2xl font-semibold tracking-tight";
+            heading.textContent = section.title;
+            group.append(heading);
+          }
+
+          const masonry = document.createElement("div");
+          masonry.className = "columns-1 gap-4 sm:columns-2 lg:columns-3";
+          if (editorMode)
+            masonry.classList.add("min-h-16", "rounded-md", "outline", "outline-1", "outline-dashed", "outline-stone-300", "outline-offset-4");
+          masonry.addEventListener("dragover", (event) => {
+            if (editorMode && reorderEnabled) event.preventDefault();
+          });
+          masonry.addEventListener("drop", (event) => {
+            if (!editorMode || !reorderEnabled) return;
+            event.preventDefault();
+            const draggedUrl = event.dataTransfer.getData("text/plain");
+            const targetCard = event.target instanceof Element ? event.target.closest("[data-media-url]") : null;
+            moveItem(draggedUrl, section, targetCard?.dataset.mediaUrl || null);
+          });
+
+          section.items.forEach((url, index) => addMediaCard(url, index, masonry));
+          if (editorMode && section.items.length === 0) {
+            const dropHint = document.createElement("p");
+            dropHint.className = "py-4 text-center text-sm text-stone-500";
+            dropHint.textContent = "Lege reeks · sleep media hierheen";
+            masonry.append(dropHint);
+          }
+          group.append(masonry);
+          gallery.append(group);
+        });
+      }
+
+      document.querySelector("#toggle-order").addEventListener("click", (event) => {
+        reorderEnabled = !reorderEnabled;
+        event.currentTarget.textContent = `Volgorde aanpassen: ${reorderEnabled ? "aan" : "uit"}`;
+        renderGallery();
+      });
+
+      document.querySelector("#add-section").addEventListener("click", () => {
+        sections.push({ title: "", items: [] });
+        saveEditorState();
+        renderGallery();
+      });
+
+      document.querySelector("#download-json").addEventListener("click", () => {
+        const file = new Blob([`${JSON.stringify({ sections }, null, 2)}\n`], { type: "application/json" });
+        const downloadUrl = URL.createObjectURL(file);
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = "sections.json";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      });
 
       gallery.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
         const zoomButton = event.target.closest("[data-zoom-toggle]");
         if (!zoomButton) return;
         const clickedItem = zoomButton.closest("[data-gallery-item]");
-
         const shouldZoom = !clickedItem.classList.contains("scale-150");
         gallery.querySelectorAll("[data-gallery-item]").forEach((item) => setZoomed(item, false));
         if (shouldZoom) setZoomed(clickedItem, true);
-      });
-
-      function renderGallery() {
-        gallery.replaceChildren();
-        photoUrls.forEach(addMedia);
-      }
-
-      downloadButton.addEventListener("click", () => {
-        const file = new Blob([`${JSON.stringify(photoUrls, null, 2)}\n`], {
-          type: "application/json",
-        });
-        const downloadUrl = URL.createObjectURL(file);
-        const link = document.createElement("a");
-        link.href = downloadUrl;
-        link.download = "photos.json";
-        link.click();
-        URL.revokeObjectURL(downloadUrl);
       });
 
       document.addEventListener("click", (event) => {
@@ -210,23 +306,36 @@
         }
       });
 
-      fetch("photos.json")
-        .then((response) => {
-          if (!response.ok) throw new Error(`Laden mislukt (${response.status})`);
-          return response.json();
-        })
-        .then((photos) => {
-          if (!Array.isArray(photos)) throw new Error("photos.json moet een lijst met URL’s bevatten.");
-          const sortedMedia = photos.filter((url) => mediaType(url)).sort((a, b) => filenameTimestamp(a) - filenameTimestamp(b));
-          photoUrls = restoreOrder(sortedMedia);
+      Promise.all(
+        ["photos.json", "sections.json"].map((path) =>
+          fetch(path).then((response) => {
+            if (!response.ok) throw new Error(`${path} laden mislukt (${response.status})`);
+            return response.json();
+          }),
+        ),
+      )
+        .then(([mediaData, sectionData]) => {
+          if (!Array.isArray(mediaData)) throw new Error("photos.json moet een lijst met media-URL’s bevatten.");
+          const available = [...new Set(mediaData.filter((url) => typeof url === "string" && mediaType(url)))];
+          available.sort((a, b) => filenameTimestamp(a) - filenameTimestamp(b));
+          sections = normalizeSections(sectionData);
+          mergeAvailableMedia(available);
+          if (editorMode) {
+            try {
+              const saved = localStorage.getItem(editorStorageKey);
+              if (saved) {
+                sections = normalizeSections(JSON.parse(saved));
+                mergeAvailableMedia(available);
+              }
+            } catch {
+              // Keep the published sections if local editor state cannot be read.
+            }
+            updateEditorStats();
+          }
           renderGallery();
-          downloadButton.hidden = photoUrls.length === 0;
-          const videos = photoUrls.filter((url) => mediaType(url) === "video").length;
-          const images = photoUrls.length - videos;
-          status.textContent = photoUrls.length ? `${images} foto’s · ${videos} video’s` : "Nog geen media beschikbaar.";
         })
         .catch((error) => {
-          status.textContent = `De fotolijst kon niet worden geladen: ${error.message}`;
+          if (editorMode) editorStats.textContent = `De secties konden niet worden geladen: ${error.message}`;
         });
     </script>
   </body>
