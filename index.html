@@ -39,14 +39,14 @@
         </button>
       </header>
 
-      <section id="gallery" class="columns-1 gap-4 space-y-4 sm:columns-2 lg:columns-3" aria-label="Fotogalerij"></section>
+      <section id="gallery" class="grid grid-flow-row grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="Fotogalerij"></section>
     </main>
 
     <script>
       const gallery = document.querySelector("#gallery");
       const status = document.querySelector("#status");
       const downloadButton = document.querySelector("#download-order");
-      const orderStorageKey = "photo-albums-order-v2";
+      const orderStorageKey = "photo-albums-order-v3";
       const imageExtensions = /\.(avif|gif|jpe?g|png|webp)$/i;
       const videoExtensions = /\.(m4v|mov|mp4|ogv|webm)$/i;
       let photoUrls = [];
@@ -100,7 +100,7 @@
       }
 
       function setZoomed(item, zoomed) {
-        item.classList.toggle("scale-125", zoomed);
+        item.classList.toggle("scale-150", zoomed);
         item.classList.toggle("z-50", zoomed);
         const zoomButton = item.querySelector("[data-zoom-toggle]");
         if (zoomButton) {
@@ -115,7 +115,7 @@
         card.dataset.photoUrl = url;
         card.draggable = true;
         card.className =
-          "relative mb-4 block w-full break-inside-avoid overflow-visible rounded-sm bg-[#f8f7f4] p-2 cursor-grab active:cursor-grabbing transition-transform duration-300 ease-out";
+          "relative block w-full overflow-visible rounded-sm bg-[#f8f7f4] p-2 cursor-grab active:cursor-grabbing transition-transform duration-300 ease-out";
 
         card.addEventListener("dragstart", (event) => {
           if (event.target instanceof Element && event.target.closest("video")) {
@@ -182,7 +182,7 @@
         if (!zoomButton) return;
         const clickedItem = zoomButton.closest("[data-gallery-item]");
 
-        const shouldZoom = !clickedItem.classList.contains("scale-125");
+        const shouldZoom = !clickedItem.classList.contains("scale-150");
         gallery.querySelectorAll("[data-gallery-item]").forEach((item) => setZoomed(item, false));
         if (shouldZoom) setZoomed(clickedItem, true);
       });
@@ -217,9 +217,7 @@
         })
         .then((photos) => {
           if (!Array.isArray(photos)) throw new Error("photos.json moet een lijst met URL’s bevatten.");
-          const sortedMedia = photos
-            .filter((url) => mediaType(url))
-            .sort((a, b) => filenameTimestamp(b) - filenameTimestamp(a));
+          const sortedMedia = photos.filter((url) => mediaType(url)).sort((a, b) => filenameTimestamp(a) - filenameTimestamp(b));
           photoUrls = restoreOrder(sortedMedia);
           renderGallery();
           downloadButton.hidden = photoUrls.length === 0;
