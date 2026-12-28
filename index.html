@@ -15,14 +15,28 @@
         transform-origin: center;
         -webkit-tap-highlight-color: transparent;
       }
+
+      [data-gallery-item].dragging {
+        opacity: 0.4;
+      }
     </style>
   </head>
   <body class="min-h-screen text-stone-800 antialiased">
     <main class="mx-auto max-w-7xl px-5 py-10 sm:px-8 sm:py-14">
-      <header class="mb-8 sm:mb-10">
-        <p class="mb-2 text-xs font-medium uppercase tracking-[0.24em] text-stone-500">Fotoalbum</p>
-        <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">Momenten</h1>
-        <p id="status" class="mt-3 text-sm text-stone-500" role="status">Foto’s laden…</p>
+      <header class="mb-8 flex flex-col gap-5 sm:mb-10 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p class="mb-2 text-xs font-medium uppercase tracking-[0.24em] text-stone-500">Fotoalbum</p>
+          <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">Momenten</h1>
+          <p id="status" class="mt-3 text-sm text-stone-500" role="status">Foto’s laden…</p>
+          <p class="mt-1 text-sm text-stone-500">Sleep foto’s om de volgorde aan te passen. Klik op een foto om in te zoomen.</p>
+        </div>
+        <button
+          id="download-order"
+          type="button"
+          hidden
+          class="rounded-md bg-stone-800 px-4 py-2 text-sm font-medium text-white transition hover:bg-stone-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500">
+          Download volgorde als JSON
+        </button>
       </header>
 
       <section id="gallery" class="columns-1 gap-4 space-y-4 sm:columns-2 lg:columns-3" aria-label="Fotogalerij"></section>
@@ -31,9 +45,48 @@
     <script>
       const gallery = document.querySelector("#gallery");
       const status = document.querySelector("#status");
+      const downloadButton = document.querySelector("#download-order");
+      const orderStorageKey = "photo-albums-order-v1";
+      const imageExtensions = /\.(avif|gif|jpe?g|png|webp)$/i;
+      let photoUrls = [];
 
       function imageKitDeliveryUrl(url) {
         return `${url}${url.includes("?") ? "&" : "?"}tr=w-800,q-85`;
+      }
+
+      function updatedAt(url) {
+        const value = new URL(url).searchParams.get("updatedAt");
+        return Number(value) || 0;
+      }
+
+      function isPhotoUrl(url) {
+        if (typeof url !== "string") return false;
+        try {
+          return imageExtensions.test(new URL(url).pathname);
+        } catch {
+          return false;
+        }
+      }
+
+      function restoreOrder(urls) {
+        try {
+          const saved = JSON.parse(localStorage.getItem(orderStorageKey) || "[]");
+          if (!Array.isArray(saved)) return urls;
+          const available = new Set(urls);
+          const restored = saved.filter((url) => available.has(url));
+          const restoredSet = new Set(restored);
+          return [...restored, ...urls.filter((url) => !restoredSet.has(url))];
+        } catch {
+          return urls;
+        }
+      }
+
+      function saveOrder() {
+        try {
+          localStorage.setItem(orderStorageKey, JSON.stringify(photoUrls));
+        } catch {
+          status.textContent = "De volgorde is aangepast, maar kon niet in deze browser worden bewaard.";
+        }
       }
 
       function setZoomed(item, zoomed) {
@@ -47,15 +100,41 @@
         const button = document.createElement("button");
         button.type = "button";
         button.dataset.galleryItem = "";
+        button.dataset.photoUrl = url;
+        button.draggable = true;
         button.className =
-          "relative mb-4 block w-full break-inside-avoid overflow-visible rounded-sm bg-white p-2 text-left shadow-sm ring-1 ring-black/5 transition-transform duration-300 ease-out hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500";
+          "relative mb-4 block w-full break-inside-avoid overflow-visible rounded-sm bg-[#f8f7f4] p-2 text-left cursor-grab active:cursor-grabbing transition-transform duration-300 ease-out focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500";
         button.setAttribute("aria-label", `Foto ${index + 1}; klik om in te zoomen`);
+
+        button.addEventListener("dragstart", (event) => {
+          event.dataTransfer.setData("text/plain", url);
+          event.dataTransfer.effectAllowed = "move";
+          button.classList.add("dragging");
+        });
+        button.addEventListener("dragend", () => button.classList.remove("dragging"));
+        button.addEventListener("dragover", (event) => {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+        });
+        button.addEventListener("drop", (event) => {
+          event.preventDefault();
+          const draggedUrl = event.dataTransfer.getData("text/plain");
+          const from = photoUrls.indexOf(draggedUrl);
+          if (from < 0 || draggedUrl === url) return;
+
+          photoUrls.splice(from, 1);
+          photoUrls.splice(photoUrls.indexOf(url), 0, draggedUrl);
+          saveOrder();
+          renderGallery();
+          status.textContent = `Volgorde aangepast · ${photoUrls.length} foto’s`;
+        });
 
         const image = document.createElement("img");
         image.src = imageKitDeliveryUrl(url);
         image.alt = `Foto ${index + 1}`;
         image.loading = "lazy";
         image.decoding = "async";
+        image.draggable = false;
         image.className = "block h-auto w-full";
 
         button.append(image);
@@ -71,6 +150,23 @@
         if (shouldZoom) setZoomed(clickedItem, true);
       });
 
+      function renderGallery() {
+        gallery.replaceChildren();
+        photoUrls.forEach(addPhoto);
+      }
+
+      downloadButton.addEventListener("click", () => {
+        const file = new Blob([`${JSON.stringify(photoUrls, null, 2)}\n`], {
+          type: "application/json",
+        });
+        const downloadUrl = URL.createObjectURL(file);
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = "photos.json";
+        link.click();
+        URL.revokeObjectURL(downloadUrl);
+      });
+
       document.addEventListener("click", (event) => {
         if (event.target instanceof Element && !event.target.closest("[data-gallery-item]")) {
           gallery.querySelectorAll("[data-gallery-item]").forEach((item) => setZoomed(item, false));
@@ -84,9 +180,14 @@
         })
         .then((photos) => {
           if (!Array.isArray(photos)) throw new Error("photos.json moet een lijst met URL’s bevatten.");
-          const photoUrls = photos.filter((url) => typeof url === "string");
-          photoUrls.forEach(addPhoto);
-          status.textContent = photoUrls.length ? `${photoUrls.length} foto${photoUrls.length === 1 ? "" : "’s"}` : "Nog geen foto’s beschikbaar.";
+          const sortedPhotos = photos.filter(isPhotoUrl).sort((a, b) => updatedAt(b) - updatedAt(a));
+          photoUrls = restoreOrder(sortedPhotos);
+          renderGallery();
+          downloadButton.hidden = photoUrls.length === 0;
+          const skipped = photos.length - sortedPhotos.length;
+          status.textContent = photoUrls.length
+            ? `${photoUrls.length} foto’s${skipped ? ` · ${skipped} video’s overgeslagen` : ""}`
+            : "Nog geen foto’s beschikbaar.";
         })
         .catch((error) => {
           status.textContent = `De fotolijst kon niet worden geladen: ${error.message}`;
