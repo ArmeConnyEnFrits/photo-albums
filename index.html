@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#f8f7f4" />
+    <meta name="theme-color" content="#fefefe" />
     <title>Fotoalbums</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -11,7 +11,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
       body {
-        background: #f8f7f4;
+        background: #fefefe;
       }
 
       .section-title {
@@ -50,8 +50,18 @@
     </style>
   </head>
   <body class="min-h-screen text-stone-800 antialiased">
-    <main class="mx-auto w-full max-w-[1920px] px-4 py-8 sm:px-5 sm:py-12 lg:px-6 lg:py-14">
-      <section id="editor-panel" hidden class="mb-8 rounded-lg bg-white/70 p-4 ring-1 ring-stone-900/10 sm:p-5">
+    <main class="mx-auto w-full max-w-[1920px] px-4 pb-8 sm:px-5 sm:pb-12 lg:px-6 lg:pb-14">
+      <nav
+        id="section-nav"
+        hidden
+        aria-label="Navigatie door secties"
+        class="sticky top-0 z-30 -mx-4 mb-8 bg-[#fefefe]/95 px-4 py-1 backdrop-blur sm:-mx-5 sm:px-5 lg:-mx-6 lg:px-6">
+        <div id="section-nav-scroll" class="overflow-x-auto overscroll-x-contain">
+          <div id="section-nav-list" class="flex w-max min-w-full items-center gap-1 py-2"></div>
+        </div>
+      </nav>
+
+      <section id="editor-panel" hidden class="mb-8 rounded-lg bg-[#fefefe]/70 p-4 ring-1 ring-stone-900/10 sm:p-5">
         <p class="text-sm font-semibold">Beheerstand</p>
         <p class="mt-1 text-sm text-stone-600">
           Aanpassingen worden lokaal bewaard. Voeg een titel tussen foto’s in en download daarna sections.json om de wijzigingen te publiceren.
@@ -80,6 +90,9 @@
 
     <script>
       const gallery = document.querySelector("#gallery");
+      const sectionNav = document.querySelector("#section-nav");
+      const sectionNavScroll = document.querySelector("#section-nav-scroll");
+      const sectionNavList = document.querySelector("#section-nav-list");
       const editorPanel = document.querySelector("#editor-panel");
       const editorStats = document.querySelector("#editor-stats");
       const selectionStats = document.querySelector("#selection-stats");
@@ -93,6 +106,9 @@
       const selectedMedia = new Set();
       let autoScrollVelocity = 0;
       let autoScrollFrame = 0;
+      let sectionObserver = null;
+      let activeSectionIndex = null;
+      let sectionNavigationTimeout = null;
 
       editorPanel.hidden = !editorMode;
 
@@ -287,7 +303,7 @@
         card.dataset.galleryItem = "";
         card.dataset.mediaUrl = url;
         card.draggable = editorMode && reorderEnabled;
-        card.className = "group relative block w-full overflow-visible rounded-sm bg-[#f8f7f4] p-1 transition-transform duration-300 ease-out";
+        card.className = "group relative block w-full overflow-visible rounded-sm bg-[#fefefe] p-1 transition-transform duration-300 ease-out";
         if (editorMode && reorderEnabled) card.classList.add("cursor-grab", "active:cursor-grabbing");
 
         card.addEventListener("dragstart", (event) => {
@@ -336,7 +352,7 @@
           const video = document.createElement("video");
           video.src = url;
           video.controls = true;
-          video.preload = "metadata";
+          video.preload = "none";
           video.playsInline = true;
           video.className = "block h-auto w-full";
           video.setAttribute("aria-label", `Video ${index + 1}`);
@@ -377,12 +393,67 @@
         masonry.append(card);
       }
 
+      function setActiveSection(sectionIndex, revealLink = false) {
+        activeSectionIndex = sectionIndex;
+        const links = sectionNavList.querySelectorAll("[data-section-link]");
+        links.forEach((link) => {
+          const isActive = Number(link.dataset.sectionLink) === sectionIndex;
+          link.className = isActive
+            ? "shrink-0 rounded-full px-3 py-1.5 text-sm font-medium text-stone-800 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-700"
+            : "shrink-0 rounded-full px-3 py-1.5 text-sm font-medium text-stone-500 transition-colors hover:text-stone-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-700";
+          if (isActive) link.setAttribute("aria-current", "location");
+          else link.removeAttribute("aria-current");
+        });
+
+        const activeLink = [...links].find((link) => Number(link.dataset.sectionLink) === sectionIndex);
+        if (!activeLink) return;
+
+        if (revealLink) {
+          const linkLeft = activeLink.getBoundingClientRect().left - sectionNavScroll.getBoundingClientRect().left + sectionNavScroll.scrollLeft;
+          const targetLeft = linkLeft + activeLink.offsetWidth / 2 - sectionNavScroll.clientWidth / 2;
+          const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+          sectionNavScroll.scrollTo({ left: Math.max(0, targetLeft), behavior });
+        }
+      }
+
+      function observeGallerySections() {
+        sectionObserver?.disconnect();
+        const topMargin = Math.round(window.innerHeight * 0.25);
+        const bottomMargin = Math.round(window.innerHeight * 0.65);
+        sectionObserver = new IntersectionObserver(
+          (entries) => {
+            const activeEntry = entries
+              .filter((entry) => entry.isIntersecting)
+              .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+            if (activeEntry) setActiveSection(Number(activeEntry.target.dataset.gallerySection));
+          },
+          { rootMargin: `-${topMargin}px 0px -${bottomMargin}px 0px`, threshold: 0 },
+        );
+        gallery.querySelectorAll("[data-gallery-section]").forEach((group) => sectionObserver.observe(group));
+      }
+
       function renderGallery(focusSectionIndex = null) {
+        const previousActiveSectionIndex = activeSectionIndex;
+        sectionObserver?.disconnect();
+        sectionNav.hidden = true;
+        sectionNavList.replaceChildren();
+        activeSectionIndex = null;
         gallery.replaceChildren();
         sections.forEach((section, sectionIndex) => {
           if (!editorMode && section.items.length === 0) return;
           const group = document.createElement("section");
           group.className = "mb-10";
+          group.id = `gallery-section-${sectionIndex}`;
+          group.dataset.gallerySection = sectionIndex;
+          group.style.scrollMarginTop = "6rem";
+
+          const sectionLink = document.createElement("a");
+          sectionLink.href = `#${group.id}`;
+          sectionLink.dataset.sectionLink = sectionIndex;
+          sectionLink.className =
+            "shrink-0 rounded-full px-3 py-1.5 text-sm font-medium text-stone-600 transition-colors hover:bg-stone-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-700";
+          sectionLink.textContent = section.title.trim() || `Reeks ${sectionIndex + 1}`;
+          sectionNavList.append(sectionLink);
 
           if (editorMode) {
             const titleRow = document.createElement("div");
@@ -397,6 +468,7 @@
               "section-title min-w-0 flex-1 border-0 border-b border-stone-300 bg-transparent px-0 py-2 text-3xl font-normal tracking-tight focus:border-stone-600 focus:outline-none sm:text-4xl";
             titleInput.addEventListener("input", () => {
               section.title = titleInput.value;
+              sectionLink.textContent = section.title.trim() || `Reeks ${sectionIndex + 1}`;
               saveEditorState();
             });
             const removeSectionButton = document.createElement("button");
@@ -418,7 +490,10 @@
 
           const masonry = document.createElement("div");
           masonry.dataset.masonryGrid = "";
-          masonry.className = "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
+          const japanSection = ["Tokio", "Osaka", "Kioto"].includes(section.title);
+          masonry.className = japanSection
+            ? "grid grid-cols-1 gap-3 sm:grid-cols-2"
+            : "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
           masonry.style.gridAutoRows = "8px";
           if (editorMode)
             masonry.classList.add("min-h-16", "rounded-md", "outline", "outline-1", "outline-dashed", "outline-stone-300", "outline-offset-4");
@@ -458,14 +533,57 @@
           updateMasonryRows(masonry);
         });
 
+        const sectionLinks = sectionNavList.querySelectorAll("[data-section-link]");
+        if (sectionLinks.length) {
+          sectionNav.hidden = false;
+          const initialLink = [...sectionLinks].find((link) => Number(link.dataset.sectionLink) === previousActiveSectionIndex) || sectionLinks[0];
+          setActiveSection(Number(initialLink.dataset.sectionLink));
+          observeGallerySections();
+        }
+
         updateSelectionUI();
         if (focusSectionIndex !== null) {
           gallery.querySelector(`[data-section-title="${focusSectionIndex}"]`)?.focus();
         }
       }
 
+      sectionNavList.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const link = event.target.closest("a[data-section-link]");
+        if (!link) return;
+
+        const sectionIndex = Number(link.dataset.sectionLink);
+        setActiveSection(sectionIndex, true);
+        if (sectionNavigationTimeout !== null) window.clearTimeout(sectionNavigationTimeout);
+        sectionNavigationTimeout = window.setTimeout(() => {
+          sectionNavigationTimeout = null;
+          if (activeSectionIndex !== sectionIndex) return;
+
+          const target = document.querySelector(link.hash);
+          if (target && target.getBoundingClientRect().top < sectionNav.getBoundingClientRect().bottom) {
+            target.scrollIntoView({ block: "start", behavior: "auto" });
+          }
+        }, 500);
+      });
+
+      const cancelSectionNavigationCorrection = () => {
+        if (sectionNavigationTimeout !== null) {
+          window.clearTimeout(sectionNavigationTimeout);
+          sectionNavigationTimeout = null;
+        }
+      };
+      window.addEventListener("wheel", cancelSectionNavigationCorrection, { passive: true });
+      window.addEventListener("touchstart", cancelSectionNavigationCorrection, { passive: true });
+      window.addEventListener("pointerdown", cancelSectionNavigationCorrection);
+      window.addEventListener("keydown", (event) => {
+        if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
+          cancelSectionNavigationCorrection();
+        }
+      });
+
       window.addEventListener("resize", () => {
         gallery.querySelectorAll("[data-masonry-grid]").forEach(updateMasonryRows);
+        observeGallerySections();
       });
       window.addEventListener("dragover", updateAutoScroll);
       window.addEventListener("drop", stopAutoScroll);
