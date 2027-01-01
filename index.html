@@ -124,11 +124,18 @@
       <section id="editor-panel" hidden class="mb-8 rounded-lg bg-[#fefefe]/70 p-4 ring-1 ring-stone-900/10 sm:p-5">
         <p class="text-sm font-semibold">Beheerstand</p>
         <p class="mt-1 text-sm text-stone-600">
-          Aanpassingen worden lokaal bewaard. Voeg een titel tussen foto’s in en download daarna sections.json om de wijzigingen te publiceren.
+          Wijzigingen worden lokaal bewaard. Voeg een titel tussen foto’s in en download sections.json om te publiceren. Verwijderde media verdwijnen uit het album; de originele bestanden blijven bewaard.
         </p>
         <div class="mt-4 flex flex-wrap items-center gap-2">
           <span id="editor-stats" class="mr-auto text-sm text-stone-600" role="status"></span>
           <span id="selection-stats" class="text-sm text-stone-600" role="status"></span>
+          <button
+            id="delete-selection"
+            type="button"
+            class="rounded-md border border-red-300 px-3 py-2 text-sm text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled>
+            Verwijder geselecteerde media
+          </button>
           <button
             id="clear-selection"
             type="button"
@@ -193,11 +200,13 @@
       const editorStats = document.querySelector("#editor-stats");
       const selectionStats = document.querySelector("#selection-stats");
       const clearSelectionButton = document.querySelector("#clear-selection");
+      const deleteSelectionButton = document.querySelector("#delete-selection");
       const editorMode = new URLSearchParams(location.search).get("beheer") === "1";
       const editorStorageKey = "photo-albums-editor-v1";
       const imageExtensions = /\.(avif|gif|jpe?g|png|webp)$/i;
       const videoExtensions = /\.(m4v|mov|mp4|ogv|webm)$/i;
       let sections = [];
+      let excludedMedia = new Set();
       let lightboxImages = [];
       let lightboxIndex = -1;
       let lightboxOpener = null;
@@ -269,17 +278,22 @@
           }));
       }
 
+      function normalizeExcludedMedia(data) {
+        if (!Array.isArray(data?.excludedMedia)) return new Set();
+        return new Set(data.excludedMedia.filter((url) => typeof url === "string" && mediaType(url)));
+      }
+
       function mergeAvailableMedia(available) {
         const known = new Set();
         for (const section of sections) {
           section.items = section.items.filter((url) => {
-            if (!available.includes(url) || known.has(url)) return false;
+            if (!available.includes(url) || excludedMedia.has(url) || known.has(url)) return false;
             known.add(url);
             return true;
           });
         }
 
-        const missing = available.filter((url) => !known.has(url));
+        const missing = available.filter((url) => !excludedMedia.has(url) && !known.has(url));
         if (missing.length) {
           let defaultSection = sections.find((section) => !section.title.trim());
           if (!defaultSection) {
@@ -288,15 +302,18 @@
           }
           defaultSection.items.push(...missing);
         }
-        if (sections.length === 0) sections.push({ title: "", items: available });
+        if (sections.length === 0) {
+          sections.push({ title: "", items: available.filter((url) => !excludedMedia.has(url)) });
+        }
       }
 
       function saveEditorState() {
         if (!editorMode) return;
         try {
-          localStorage.setItem(editorStorageKey, JSON.stringify({ sections }));
+          localStorage.setItem(editorStorageKey, JSON.stringify({ sections, excludedMedia: [...excludedMedia] }));
         } catch {
-          editorStats.textContent = "Opslaan in deze browser is niet gelukt; download photos.json om niets te verliezen.";
+          editorStats.textContent = "Opslaan in deze browser is niet gelukt; download sections.json om niets te verliezen.";
+          return;
         }
         updateEditorStats();
       }
@@ -312,6 +329,7 @@
         if (!editorMode) return;
         selectionStats.textContent = selectedMedia.size ? `${selectedMedia.size} geselecteerd` : "Selecteer media";
         clearSelectionButton.disabled = selectedMedia.size === 0;
+        deleteSelectionButton.disabled = selectedMedia.size === 0;
         gallery.querySelectorAll("[data-gallery-item]").forEach((card) => {
           const selected = selectedMedia.has(card.dataset.mediaUrl);
           const checkbox = card.querySelector("[data-select-media]");
@@ -319,6 +337,24 @@
           card.classList.toggle("ring-2", selected);
           card.classList.toggle("ring-amber-500", selected);
         });
+      }
+
+      function deleteSelectedMedia() {
+        const selectedUrls = new Set(selectedMedia);
+        if (!selectedUrls.size) return;
+
+        const confirmed = window.confirm(
+          `Weet je zeker dat je ${selectedUrls.size} geselecteerde media uit het album wilt verwijderen? De originele bestanden blijven bewaard.`,
+        );
+        if (!confirmed) return;
+
+        selectedUrls.forEach((url) => excludedMedia.add(url));
+        sections.forEach((section) => {
+          section.items = section.items.filter((url) => !selectedUrls.has(url));
+        });
+        selectedMedia.clear();
+        saveEditorState();
+        renderGallery();
       }
 
       function setLightboxImage(index) {
@@ -762,6 +798,8 @@
         updateSelectionUI();
       });
 
+      deleteSelectionButton.addEventListener("click", deleteSelectedMedia);
+
       document.querySelector("#toggle-order").addEventListener("click", (event) => {
         reorderEnabled = !reorderEnabled;
         event.currentTarget.textContent = `Volgorde aanpassen: ${reorderEnabled ? "aan" : "uit"}`;
@@ -769,7 +807,7 @@
       });
 
       document.querySelector("#download-json").addEventListener("click", () => {
-        const file = new Blob([`${JSON.stringify({ sections }, null, 2)}\n`], { type: "application/json" });
+        const file = new Blob([`${JSON.stringify({ sections, excludedMedia: [...excludedMedia] }, null, 2)}\n`], { type: "application/json" });
         const downloadUrl = URL.createObjectURL(file);
         const link = document.createElement("a");
         link.href = downloadUrl;
@@ -836,6 +874,7 @@
           const available = [...new Set(mediaData.filter((url) => typeof url === "string" && mediaType(url)))];
           available.sort((a, b) => filenameTimestamp(a) - filenameTimestamp(b));
           sections = normalizeSections(sectionData);
+          excludedMedia = normalizeExcludedMedia(sectionData);
           mergeAvailableMedia(available);
           if (!editorMode) {
             destinationList.replaceChildren();
@@ -857,7 +896,9 @@
             try {
               const saved = localStorage.getItem(editorStorageKey);
               if (saved) {
-                sections = normalizeSections(JSON.parse(saved));
+                const editorState = JSON.parse(saved);
+                sections = normalizeSections(editorState);
+                normalizeExcludedMedia(editorState).forEach((url) => excludedMedia.add(url));
                 mergeAvailableMedia(available);
               }
             } catch {
