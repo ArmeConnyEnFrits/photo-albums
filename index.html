@@ -514,16 +514,36 @@
           zoomButton.setAttribute("aria-label", `Foto ${index + 1}; klik om in te zoomen`);
 
           const image = document.createElement("img");
-          image.src = `${url}${url.includes("?") ? "&" : "?"}tr=w-800,q-85`;
           image.alt = `Foto ${index + 1}`;
           image.loading = "lazy";
           image.decoding = "async";
           image.draggable = false;
-          image.className = "block h-auto w-full";
-          image.addEventListener("load", () => updateMasonryRows(masonry));
+          image.className = "block h-auto w-full opacity-0 transition-opacity duration-300";
+          const loadingIndicator = document.createElement("div");
+          loadingIndicator.className = "pointer-events-none absolute inset-1 z-10 grid place-items-center rounded-sm bg-stone-100";
+          loadingIndicator.setAttribute("role", "status");
+          loadingIndicator.setAttribute("aria-label", `Foto ${index + 1} wordt geladen`);
+          const spinner = document.createElement("span");
+          spinner.className = "h-8 w-8 animate-spin rounded-full border-4 border-stone-300 border-t-stone-700";
+          spinner.setAttribute("aria-hidden", "true");
+          loadingIndicator.append(spinner);
+          image.addEventListener("load", () => {
+            updateMasonryRows(masonry);
+            image.classList.remove("opacity-0");
+            loadingIndicator.remove();
+          });
+          image.addEventListener("error", () => {
+            loadingIndicator.replaceChildren();
+            loadingIndicator.classList.remove("grid", "place-items-center");
+            loadingIndicator.classList.add("flex", "items-center", "justify-center", "text-sm", "text-stone-500");
+            loadingIndicator.setAttribute("aria-label", "Foto laden mislukt");
+            loadingIndicator.textContent = "Foto laden mislukt";
+          });
 
           zoomButton.append(image);
           card.append(zoomButton);
+          card.append(loadingIndicator);
+          image.src = `${url}${url.includes("?") ? "&" : "?"}tr=w-800,q-85`;
         }
 
         if (editorMode && index < section.items.length - 1) {
